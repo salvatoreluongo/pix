@@ -520,10 +520,10 @@ dialog.dict.dict .wordlist .del{right:0}
             <div class="fixpanel syncpanel">
               <p>Se il testo arriva prima o dopo la voce, sistemalo qui. Lo ricordo per questo video.</p>
               <button type="button" class="wide" id="syncPick">Tocca la riga che senti</button>
-              <p class="tip">Con la canzone che suona, premi qui e poi tocca nel testo la riga che stai sentendo cantare. Funziona in qualsiasi punto della canzone.</p>
+              <p class="tip">Quando senti cantare una riga, premi qui: il video si ferma e tu tocchi con calma, nel testo, la riga che stavi sentendo. Poi il video riparte da solo.</p>
               <p class="first" id="syncFirst" hidden></p>
-              <p class="tip2">Per ritocchi fini, mezzo secondo alla volta:</p>
-              <div class="nudge"><button type="button" data-shift="-0.5">Testo prima</button><b id="syncValue">a tempo</b><button type="button" data-shift="0.5">Testo dopo</button></div>
+              <p class="tip2">Se dopo il tocco il testo è ancora un po’ fuori tempo, dimmi com’è e lo sposto di mezzo secondo per volta:</p>
+              <div class="nudge"><button type="button" data-shift="0.5" title="Il testo arriva prima della voce: lo faccio arrivare dopo">In anticipo</button><b id="syncValue">a tempo</b><button type="button" data-shift="-0.5" title="Il testo arriva dopo la voce: lo faccio arrivare prima">In ritardo</button></div>
               <button type="button" class="textbtn" id="syncReset">Azzera</button>
             </div>
           </details>
@@ -749,7 +749,7 @@ let atHome=true;
 let timingQuality='none',karaokeOn=true;
 let timingRequest=0, timingVideoTitle='', timingVideoId='';
 /* Correzione dei tempi scelta dall'utente, ricordata per ogni video (secondi: positivo = testo più tardi). */
-let syncOffset=0, syncPick=false;
+let syncOffset=0, syncPick=false, syncPickTime=0, syncPickResume=false;
 const REACTION=.25;   // il tocco arriva un attimo dopo aver sentito la voce
 let syncMap=store.get('pix.sync',{});if(!syncMap||typeof syncMap!=='object'||Array.isArray(syncMap))syncMap={};
 const syncKey=()=>(source==='youtube'||source==='clock')&&ytId?ytId:'';
@@ -1662,9 +1662,11 @@ function init(){
     if(e.target.closest('#syncReset')){setSync(0);toast('Tempi del testo azzerati.');return;}
     if(e.target.closest('#syncPick')){
       if(!transcript.length){toast('Apri prima una canzone.');return;}
-      if(!isPlaying())playSong();
+      syncPickResume=isPlaying();
+      syncPickTime=songTime()-(syncPickResume?REACTION:0);   // il momento in cui hai premesso
+      if(syncPickResume)pauseSong();
       syncPick=true;document.body.classList.add('syncpick');$('sync').open=false;
-      status('Tocca la riga che stai sentendo cantare adesso.');
+      status(syncPickResume?'Video in pausa. Tocca la riga che stavi sentendo cantare.':'Tocca la riga che si sente in questo punto del video.');
     }
   });
   $('youtubeURL').addEventListener('paste',()=>setTimeout(()=>{if(ytVideoId($('youtubeURL').value))openSong();},0));
@@ -1681,7 +1683,8 @@ function init(){
     if(syncPick){
       e.preventDefault();e.stopPropagation();
       syncPick=false;document.body.classList.remove('syncpick');status('');
-      setSync(songTime()-REACTION-s.start);
+      setSync(syncPickTime-s.start);
+      if(syncPickResume)playSong();
       toast(syncOffset?'Fatto: testo a tempo con il video. Lo ricordo per questo video.':'Il testo era già a tempo.');
       return;
     }
@@ -1750,6 +1753,7 @@ function init(){
     const q=[$('searchArtist').value.trim(),$('searchTitle').value.trim(),'lyrics'].filter(Boolean).join(' ');
     try{window.open('https://www.youtube.com/results?search_query='+encodeURIComponent(q),'_blank','noopener');}catch{}
   });
+  $('play').addEventListener('click',()=>{if(syncPick){syncPick=false;document.body.classList.remove('syncpick');status('');}});
   $('play').addEventListener('click',()=>{if(isPlaying())pauseSong();else playSong();});
   $('back').addEventListener('click',()=>seekSong(songTime()-10));
   $('forward').addEventListener('click',()=>seekSong(Math.min(songDuration()||999999,songTime()+10)));
