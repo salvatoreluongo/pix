@@ -785,9 +785,7 @@ function mapRows(rows, mapper, duration){
   return rows.map(s=>{const start=Math.max(0,mapper(s.start)),end=Math.min(duration||Infinity,mapper(s.end));return {...s,start,end,wordTimes:s.wordTimes?.map(w=>({...w,start:mapper(w.start),end:Math.min(end,mapper(w.end))}))};}).filter(s=>s.end>s.start);
 }
 async function getVideoTimingProfile(id){
-  if(PIX_VIDEO_TIMINGS[id])return PIX_VIDEO_TIMINGS[id];
-  // Optional same-origin JSON: no account, API key or audio extraction required.
-  try{const r=await fetch(new URL('video-timings.json',location.href),{signal:AbortSignal.timeout(1800)});if(!r.ok)return null;const j=await r.json();return j?.[id]||null;}catch{return null;}
+  return PIX_VIDEO_TIMINGS[id]||null;
 }
 let singingRow=null,singingTop=null;
 function setSyncKey(key,quality){timingQuality=quality;}
