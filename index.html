@@ -115,6 +115,13 @@ option{background:var(--panel);color:var(--text)}
 .nudge button:hover,.ghostbtn:hover{background:var(--soft)}
 .nudge b{text-align:center;font-size:13px;font-weight:600;line-height:1.3}
 .syncpanel .first{font-size:14px;font-weight:600;color:var(--text)}
+.syncpanel .wide{margin:0 0 8px}
+.syncpanel .tip{margin:0 0 14px}
+.syncpanel .tip2{margin:0 0 8px}
+.nudge{margin-bottom:8px}
+body.syncpick .row{cursor:pointer}
+body.syncpick .row:hover{background:var(--soft);border-radius:14px}
+body.syncpick #status{color:var(--text);font-weight:700}
 .syncpanel .first:empty{display:none}
 .two-btn{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .fixpanel .two-btn .wide{margin-top:0;height:38px}
@@ -512,10 +519,11 @@ dialog.dict.dict .wordlist .del{right:0}
             <summary>Fuori tempo?</summary>
             <div class="fixpanel syncpanel">
               <p>Se il testo arriva prima o dopo la voce, sistemalo qui. Lo ricordo per questo video.</p>
+              <button type="button" class="wide" id="syncPick">Tocca la riga che senti</button>
+              <p class="tip">Con la canzone che suona, premi qui e poi tocca nel testo la riga che stai sentendo cantare. Funziona in qualsiasi punto della canzone.</p>
+              <p class="first" id="syncFirst" hidden></p>
+              <p class="tip2">Per ritocchi fini, mezzo secondo alla volta:</p>
               <div class="nudge"><button type="button" data-shift="-0.5">Testo prima</button><b id="syncValue">a tempo</b><button type="button" data-shift="0.5">Testo dopo</button></div>
-              <p>Oppure in un tocco: premi «Riparti dall’inizio» e, quando senti cantare la prima riga, premi «Adesso».</p>
-              <p class="first" id="syncFirst"></p>
-              <div class="two-btn"><button type="button" class="ghostbtn" id="syncRestart">Riparti dall’inizio</button><button type="button" class="wide" id="syncNow">Adesso</button></div>
               <button type="button" class="textbtn" id="syncReset">Azzera</button>
             </div>
           </details>
@@ -741,7 +749,8 @@ let atHome=true;
 let timingQuality='none',karaokeOn=true;
 let timingRequest=0, timingVideoTitle='', timingVideoId='';
 /* Correzione dei tempi scelta dall'utente, ricordata per ogni video (secondi: positivo = testo più tardi). */
-let syncOffset=0;
+let syncOffset=0, syncPick=false;
+const REACTION=.25;   // il tocco arriva un attimo dopo aver sentito la voce
 let syncMap=store.get('pix.sync',{});if(!syncMap||typeof syncMap!=='object'||Array.isArray(syncMap))syncMap={};
 const syncKey=()=>(source==='youtube'||source==='clock')&&ytId?ytId:'';
 const fmtSec=(v)=>String(Math.round(Math.abs(v)*10)/10).replace('.',',');
@@ -1398,7 +1407,7 @@ function guessSong(videoTitle,author){
 function parseLRC(raw){
   const out=[];
   const offset=Number(String(raw).match(/\[offset\s*:\s*([+-]?\d+)\s*\]/i)?.[1]||0)/1000;
-  const seconds=m=>Number(m[1])*60+Number(m[2])+(m[3]?Number(m[3])/10**m[3].length:0)+offset;
+  const seconds=m=>Number(m[1])*60+Number(m[2])+(m[3]?Number(m[3])/10**m[3].length:0)-offset;
   for(const line of String(raw).replace(/\r/g,'').split('\n')){
     const tags=[...line.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
     const body=line.replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g,'').trim();
@@ -1448,7 +1457,12 @@ async function findLyrics(run){
     const wantedArtist=lineKey(artist);
     const profile=source==='youtube'?await getVideoTimingProfile(ytId):null;
     if(run!==openRun)return;
-    const rank=(x)=>(x.syncedLyrics?0:1000)-(x.syncedLyrics&&profile&&String(profile.referenceId)===String(x.id)?600:0)+(d>0&&x.duration?Math.min(180,Math.abs(x.duration-d)*4):35)+(lineKey(x.trackName)===wanted?0:250)+(wantedArtist&&lineKey(x.artistName)!==wantedArtist?180:0);
+    // Più versioni dello stesso testo: quelle con tempi uguali tra loro sono affidabili, quelle isolate spesso sono sballate.
+    const stamps=x=>[...String(x.syncedLyrics||'').matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)].map(m=>Number(m[1])*60+Number(m[2])+(m[3]?Number(m[3])/10**m[3].length:0));
+    const sig=new Map(list.map(x=>{const t=stamps(x);return [x.id,t.length>2?[t[0],t[2],t[t.length-1]]:null];}));
+    const agree=(a,b)=>!!(a&&b&&Math.abs(a[0]-b[0])<.6&&Math.abs(a[1]-b[1])<.6&&Math.abs(a[2]-b[2])<1.5);
+    const support=x=>Math.min(2,list.filter(y=>y!==x&&agree(sig.get(x.id),sig.get(y.id))).length);
+    const rank=(x)=>-support(x)*70+(x.syncedLyrics?0:1000)-(x.syncedLyrics&&profile&&String(profile.referenceId)===String(x.id)?600:0)+(d>0&&x.duration?Math.min(180,Math.abs(x.duration-d)*4):35)+(lineKey(x.trackName)===wanted?0:250)+(wantedArtist&&lineKey(x.artistName)!==wantedArtist?180:0);
     lyricsMatches=list.map(x=>({x,r:rank(x)})).sort((a,b)=>a.r-b.r).slice(0,12).map(o=>o.x);
     const sel=$('lyricChoice');sel.innerHTML='';
     lyricsMatches.forEach((item,i)=>{const o=document.createElement('option');o.value=String(i);o.textContent=`${item.artistName}, ${item.trackName} (${item.syncedLyrics?'con i tempi':'senza tempi'}${item.duration?', '+fmt(item.duration):''})`;sel.appendChild(o);});
@@ -1646,13 +1660,11 @@ function init(){
     const b=e.target.closest('[data-shift]');
     if(b){setSync(syncOffset+Number(b.dataset.shift));return;}
     if(e.target.closest('#syncReset')){setSync(0);toast('Tempi del testo azzerati.');return;}
-    if(e.target.closest('#syncRestart')){if(!source){toast('Apri prima una canzone.');return;}seekSong(0,true);toast('Quando senti cantare la prima riga, premi «Adesso».');return;}
-    if(e.target.closest('#syncNow')){
+    if(e.target.closest('#syncPick')){
       if(!transcript.length){toast('Apri prima una canzone.');return;}
-      if(!isPlaying()){toast('Fai partire la canzone e premi «Adesso» quando senti la prima riga.');return;}
-      setSync(songTime()-transcript[0].start);
-      $('sync').open=false;
-      toast(syncOffset?'Fatto: testo a tempo. Lo ricordo per questo video.':'Il testo era già a tempo.');
+      if(!isPlaying())playSong();
+      syncPick=true;document.body.classList.add('syncpick');$('sync').open=false;
+      status('Tocca la riga che stai sentendo cantare adesso.');
     }
   });
   $('youtubeURL').addEventListener('paste',()=>setTimeout(()=>{if(ytVideoId($('youtubeURL').value))openSong();},0));
@@ -1666,6 +1678,13 @@ function init(){
   lines.addEventListener('click',(e)=>{
     const row=e.target.closest('.row');if(!row)return;
     const i=Number(row.dataset.i), s=transcript[i], t=e.target;
+    if(syncPick){
+      e.preventDefault();e.stopPropagation();
+      syncPick=false;document.body.classList.remove('syncpick');status('');
+      setSync(songTime()-REACTION-s.start);
+      toast(syncOffset?'Fatto: testo a tempo con il video. Lo ricordo per questo video.':'Il testo era già a tempo.');
+      return;
+    }
     if(t.closest('.time')){studySkip=-1;seekSong(s.start+syncOffset,true);return;}
     if(t.closest('.pen')){openEdit(i);return;}
     if(t.closest('.check')){checkRow(i);return;}
@@ -1719,7 +1738,7 @@ function init(){
   pop.addEventListener('keydown',(e)=>{if(e.key==='Enter'&&e.target.id==='popMeaning'){e.preventDefault();toggleKeep();}});
   document.addEventListener('click',(e)=>{if(!pop.hidden&&!pop.contains(e.target))closePop();if($('more').open&&!$('more').contains(e.target))$('more').open=false;if($('fix').open&&!$('fix').contains(e.target))$('fix').open=false;if($('sync').open&&!$('sync').contains(e.target))$('sync').open=false;});
   document.addEventListener('keydown',(e)=>{
-    if(e.key==='Escape'){closePop();$('more').open=false;$('fix').open=false;$('sync').open=false;return;}
+    if(e.key==='Escape'){closePop();$('more').open=false;$('fix').open=false;$('sync').open=false;if(syncPick){syncPick=false;document.body.classList.remove('syncpick');status('');}return;}
     if(e.code==='Space'&&!e.target.closest('input,textarea,select,button,summary,dialog,a')){e.preventDefault();$('play').click();}
   });
 
