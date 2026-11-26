@@ -714,20 +714,58 @@ let objectURL=null, inputFile=null, audioDuration=0, activeIndex=-1, lastCount=-
 let studySkip=-1, studyPaused=-1, isBusy=false, translating=false, translateRun=0, lyricsMatches=[];
 let atHome=true;
 let timingQuality='none',karaokeOn=true;
+let timingRequest=0, timingVideoTitle='', timingVideoId='';
+// Video-specific anchors are optional, curated metadata, not downloaded YouTube audio.
+// Entries: {referenceId: LRCLIB id, anchors: [[referenceSeconds, videoSeconds], ...]}.
+const PIX_VIDEO_TIMINGS = {}; // Verified entries may be added here without changing the UI.
+function actualVideoDuration(){
+  if(source!=='youtube'||!ytReady||!ytPlayer)return 0;
+  try{const v=ytPlayer.getVideoData();return v?.video_id===ytId?Number(ytPlayer.getDuration())||0:0;}catch{return 0;}
+}
+function makeTimingMap(item, rows, duration, title, profile){
+  const identity=t=>t;
+  if(!item?.syncedLyrics||!duration||!rows.length)return {map:identity,kind:'line'};
+  const anchors=profile&&String(profile.referenceId)===String(item.id)&&Array.isArray(profile.anchors)?profile.anchors:[];
+  if(anchors.length&&anchors.every((a,i)=>Array.isArray(a)&&a.length===2&&a.every(Number.isFinite)&&a[0]>=0&&a[1]>=0&&(!i||(a[0]>anchors[i-1][0]&&a[1]>anchors[i-1][1])))){
+    return {kind:'video',map:t=>{let i=anchors.findIndex(a=>a[0]>t);if(i===0)return Math.max(0,t+anchors[0][1]-anchors[0][0]);if(i<0){const a=anchors.at(-1);return t+a[1]-a[0];}const a=anchors[i-1],b=anchors[i];return a[1]+(t-a[0])*(b[1]-a[1])/(b[0]-a[0]);}};
+  }
+  const ref=Number(item.duration),delta=duration-ref;
+  // Runtime alone cannot identify the true edit. Only a modest, bounded intro estimate
+  // for explicitly labelled music videos; never stretch the tempo or guess live versions.
+  const video=/\b(?:official\s+(?:music\s+)?video|music\s+video|videoclip)\b/i.test(title)&&!/\b(?:live|concert|remix|extended|sped up|slowed)\b/i.test(title);
+  if(ref>0&&video&&delta>=3&&delta<=25){
+    const shift=Math.min(delta*.65,12);
+    return {kind:'estimated',map:t=>t+shift};
+  }
+  return {map:identity,kind:'line'};
+}
+function mapRows(rows, mapper, duration){
+  return rows.map(s=>{const start=Math.max(0,mapper(s.start)),end=Math.min(duration||Infinity,mapper(s.end));return {...s,start,end,wordTimes:s.wordTimes?.map(w=>({...w,start:mapper(w.start),end:Math.min(end,mapper(w.end))}))};}).filter(s=>s.end>s.start);
+}
+async function getVideoTimingProfile(id){
+  if(PIX_VIDEO_TIMINGS[id])return PIX_VIDEO_TIMINGS[id];
+  // Optional same-origin JSON: no account, API key or audio extraction required.
+  try{const r=await fetch(new URL('video-timings.json',location.href),{signal:AbortSignal.timeout(1800)});if(!r.ok)return null;const j=await r.json();return j?.[id]||null;}catch{return null;}
+}
 let singingRow=null,singingTop=null;
 function setSyncKey(key,quality){timingQuality=quality;}
 function clearSinging(){singingRow?.classList.remove('singing');singingTop?.classList.remove('singing');singingRow=singingTop=null;}
 function karaokeHTML(text){return splitWords(text).map(w=>nw(w)?`<span class="karaoke-word">${safe(w)}</span>`:safe(w)).join(' ');}
 function updateKaraoke(time){
   const s=transcript[activeIndex], row=lines.children[activeIndex];
-  if(!karaokeOn||timingQuality==='none'||view!=='read'||!s||!row||time<s.start||time>=s.end){clearSinging();return;}
+  if(!karaokeOn||source==='clock'||timingQuality==='none'||view!=='read'||!s||!row||time<s.start||time>=s.end){clearSinging();return;}
   const words=[...row.querySelectorAll('.orig .w')], top=[...$('currentEn').querySelectorAll('.karaoke-word')];
   if(!words.length){clearSinging();return;}
   // LRC ordinario contiene tempi per riga: distribuzione indicativa per lunghezza delle parole.
-  const weights=words.map(w=>Math.max(1,Math.pow(Array.from(nw(w.textContent)).length,.65)));
-  const total=weights.reduce((a,b)=>a+b,0), span=Math.min(s.end-s.start,Math.max(.8,words.length*.85));
-  if(time>=s.start+span){clearSinging();return;}
-  let pos=(time-s.start)/span*total,k=0;while(k<weights.length-1&&pos>=weights[k]){pos-=weights[k];k++;}
+  let k=-1;
+  if(Array.isArray(s.wordTimes)&&s.wordTimes.length===words.length){
+    k=s.wordTimes.findIndex(w=>time>=w.start&&time<w.end);
+  }else{
+    const weights=words.map(w=>Math.max(1,Math.pow(Array.from(nw(w.textContent)).length,.55)));
+    const total=weights.reduce((a,b)=>a+b,0), span=Math.min(s.end-s.start,Math.max(.9,words.length*.78));
+    if(time<s.start+span){let pos=(time-s.start)/span*total;k=0;while(k<weights.length-1&&pos>=weights[k]){pos-=weights[k];k++;}}
+  }
+  if(k<0){clearSinging();return;}
   if(singingRow!==words[k]||singingTop!==top[k]){clearSinging();singingRow=words[k];singingTop=top[k]||null;singingRow.classList.add('singing');singingTop?.classList.add('singing');}
 }
 let openedId='', openedText='', openRun=0, ytWaiter=null;
@@ -1261,7 +1299,7 @@ function enterClock(id){
   ytReady=false;source='clock';clockBase=0;clockOn=false;clockRate=1;
   $('youtubeWrap').hidden=true;$('youtubeWrap').innerHTML='<div id="youtubePlayer"></div>';
   const box=$('noVideo');box.hidden=false;
-  box.innerHTML=`<div class="ext"><p><strong>Chi ha i diritti di questa canzone la fa vedere solo sul sito di YouTube.</strong></p><a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener noreferrer" data-pop>Apri il video in una finestrella</a><p>Fallo partire là e premi ▶ qui sotto nello stesso momento: il testo scorre da solo. Se non è a tempo:</p><button type="button" data-nudge="-0.5">testo più indietro</button><button type="button" data-nudge="0.5">testo più avanti</button><p class="alt">Oppure <button type="button" class="lite" data-act="other">cerca un altro video</button> o <button type="button" class="lite" data-act="file">usa un file audio del tuo computer</button>.</p></div>`;
+  box.innerHTML=`<div class="ext"><p><strong>Chi ha i diritti di questa canzone la fa vedere solo sul sito di YouTube.</strong></p><a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener noreferrer" data-pop>Apri il video in una finestrella</a><p>Per il testo sincronizzato cerca una versione riproducibile in PIX.</p><p class="alt">Oppure <button type="button" class="lite" data-act="other">cerca un altro video</button> o <button type="button" class="lite" data-act="file">usa un file audio del tuo computer</button>.</p></div>`;
   $('play').disabled=false;$('seek').disabled=false;$('speed').value='1';setPlayIcon(false);videoNote('');
   ytTicker=setInterval(updatePlayer,80);
 }
@@ -1320,15 +1358,31 @@ function guessSong(videoTitle,author){
 function parseLRC(raw){
   const out=[];
   const offset=Number(String(raw).match(/\[offset\s*:\s*([+-]?\d+)\s*\]/i)?.[1]||0)/1000;
+  const seconds=m=>Number(m[1])*60+Number(m[2])+(m[3]?Number(m[3])/10**m[3].length:0)+offset;
   for(const line of String(raw).replace(/\r/g,'').split('\n')){
-    const text=line.replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g,'').trim();
-    for(const m of line.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)){
-      const frac=m[3]?Number(m[3])/Math.pow(10,m[3].length):0;
-      out.push({start:Math.max(0,Number(m[1])*60+Number(m[2])+frac+offset),end:0,en:text,it:'',by:''});
+    const tags=[...line.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+    const body=line.replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g,'').trim();
+    const text=body.replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g,'').trim();
+    const wt=[...body.matchAll(/<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>/g)];
+    for(const m of tags){
+      const start=Math.max(0,seconds(m)),row={start,end:0,en:text,it:'',by:''};
+      if(wt.length&&tags.length===1){
+        const timed=[];
+        for(let i=0;i<wt.length;i++){
+          const a=wt[i],b=wt[i+1];const chunk=body.slice(a.index+a[0].length,b?b.index:undefined).trim();
+          const words=splitWords(chunk).filter(nw);if(words.length!==1)continue;
+          timed.push({start:Math.max(start,seconds(a)),end:b?seconds(b):null,word:nw(words[0])});
+        }
+        if(timed.length&&timed.map(w=>w.word).join(' ')===splitWords(text).filter(nw).map(nw).join(' '))row.wordTimes=timed;
+      }
+      out.push(row);
     }
   }
   out.sort((a,b)=>a.start-b.start);
-  for(let i=0;i<out.length;i++)out[i].end=Math.max(out[i].start+.05,out[i+1]?out[i+1].start:out[i].start+Math.max(2,Math.min(8,splitWords(out[i].en).length*.65)));
+  for(let i=0;i<out.length;i++){
+    const s=out[i];s.end=Math.max(s.start+.05,out[i+1]?out[i+1].start:s.start+Math.max(2,Math.min(8,splitWords(s.en).length*.65)));
+    if(s.wordTimes){s.wordTimes=s.wordTimes.map(w=>({...w,end:Math.min(s.end,w.end??s.end)}));if(s.wordTimes.some(w=>w.end<=w.start))delete s.wordTimes;}
+  }
   return out.filter(s=>s.en);
 }
 async function lrclib(params){
@@ -1346,22 +1400,25 @@ async function findLyrics(run){
     tries.push({q:[artist,title].filter(Boolean).join(' ')});
     if(artist)tries.push({track_name:title});
     let list=[];
-    for(const p of tries){let found;try{found=await lrclib(p);}catch(e){if(!list.length)throw e;break;}if(run!==openRun)return;for(const x of found)if(!list.some(y=>y.id===x.id))list.push(x);const d=songDuration();if(list.some(x=>x.syncedLyrics&&d>0&&x.duration&&Math.abs(Number(x.duration)-d)<=2))break;}
+    for(const p of tries){let found;try{found=await lrclib(p);}catch(e){if(!list.length)throw e;break;}if(run!==openRun)return;for(const x of found)if(!list.some(y=>y.id===x.id))list.push(x);const d=actualVideoDuration();if(list.some(x=>x.syncedLyrics&&d>0&&x.duration&&Math.abs(Number(x.duration)-d)<=2))break;}
     if(!list.length){$('fix').open=true;status('Non trovo il testo di questa canzone: correggi titolo e artista nel riquadro e premi «Cerca il testo».',true);return;}
     // The iframe can report zero duration immediately after cueing. Wait briefly for metadata.
-    for(let i=0;i<15&&source==='youtube'&&!songDuration();i++){await new Promise(r=>setTimeout(r,100));if(run!==openRun)return;}
-    const d=songDuration(), wanted=lineKey(title);
+    for(let i=0;i<30&&source==='youtube'&&!actualVideoDuration();i++){await new Promise(r=>setTimeout(r,100));if(run!==openRun)return;}
+    const d=source==='youtube'?actualVideoDuration():songDuration(), wanted=lineKey(title);
     const wantedArtist=lineKey(artist);
-    const rank=(x)=>(x.syncedLyrics?0:1000)+(d>0&&x.duration?Math.min(600,Math.abs(x.duration-d)*8):80)+(lineKey(x.trackName)===wanted?0:25)+(wantedArtist&&lineKey(x.artistName)!==wantedArtist?20:0);
+    const profile=source==='youtube'?await getVideoTimingProfile(ytId):null;
+    if(run!==openRun)return;
+    const rank=(x)=>(x.syncedLyrics?0:1000)-(x.syncedLyrics&&profile&&String(profile.referenceId)===String(x.id)?600:0)+(d>0&&x.duration?Math.min(180,Math.abs(x.duration-d)*4):35)+(lineKey(x.trackName)===wanted?0:250)+(wantedArtist&&lineKey(x.artistName)!==wantedArtist?180:0);
     lyricsMatches=list.map(x=>({x,r:rank(x)})).sort((a,b)=>a.r-b.r).slice(0,12).map(o=>o.x);
     const sel=$('lyricChoice');sel.innerHTML='';
     lyricsMatches.forEach((item,i)=>{const o=document.createElement('option');o.value=String(i);o.textContent=`${item.artistName}, ${item.trackName} (${item.syncedLyrics?'con i tempi':'senza tempi'}${item.duration?', '+fmt(item.duration):''})`;sel.appendChild(o);});
     $('choiceWrap').hidden=lyricsMatches.length<2;
-    await useLyrics(0);
+    await useLyrics(0,profile);
   }catch(e){if(run===openRun)status(e.message==='Failed to fetch'?'Non raggiungo l’archivio dei testi: controlla la connessione.':e.message,true);}
 }
-async function useLyrics(index){
+async function useLyrics(index,knownProfile){
   const item=lyricsMatches[index];if(!item)return;
+  const request=++timingRequest, run=openRun, id=ytId;
   let rows;
   if(item.syncedLyrics)rows=parseLRC(item.syncedLyrics);
   else{
@@ -1370,9 +1427,19 @@ async function useLyrics(index){
     toast('Questa versione non ha i tempi: il testo scorre solo in modo indicativo.');
   }
   if(!rows.length){status('Questa versione del testo è vuota: scegline un’altra.',true);return;}
+  let quality=item.syncedLyrics?'line':'none';
+  if(source==='youtube'&&item.syncedLyrics){
+    const profile=knownProfile===undefined?await getVideoTimingProfile(id):knownProfile;
+    if(request!==timingRequest||run!==openRun||id!==ytId)return;
+    const d=actualVideoDuration();
+    const metadata=videoMeta();
+    const rawTitle=timingVideoId===id?timingVideoTitle:metadata.title;
+    const plan=makeTimingMap(item,rows,d,rawTitle,profile);
+    rows=mapRows(rows,plan.map,d);quality=plan.kind;
+  }
   audioDuration=Math.max(audioDuration,Number(item.duration)||0);
   transcript=rows;
-  setSyncKey((ytVideoId($('youtubeURL').value)||fieldText())+':'+(item.id||index),item.syncedLyrics?'line':'none');
+  setSyncKey((ytVideoId($('youtubeURL').value)||fieldText())+':'+(item.id||index),quality);
 
   await translateMissing();
 }
@@ -1400,8 +1467,9 @@ async function openSong(){
     await loadVideo(id);
     if(run!==openRun)return;
     openedId=id;
+    let meta=videoMeta();if(!meta.title)meta=await oembedTitle(id);if(run!==openRun)return;
+    timingVideoId=id;timingVideoTitle=meta.title;
     if(!typed||!$('searchTitle').value.trim()){
-      let meta=videoMeta();if(!meta.title)meta=await oembedTitle(id);if(run!==openRun)return;
       const g=guessSong(meta.title,meta.author);
       $('searchTitle').value=g.title;$('searchArtist').value=g.title?g.artist:'';
     }
@@ -1465,7 +1533,7 @@ async function analyze(){
     const decoded=await decodeAudio(inputFile);audioDuration=decoded.duration;
     const out=await process({type:'process',mode:'audio',translate:false,lang:langCode(),model:$('model').value,audio:decoded.samples.buffer,duration:decoded.duration});
     transcript=out.segments.map(s=>({start:s.start,end:s.end,en:s.en,it:'',by:''}));setSyncKey('local:'+inputFile.name,'line');
-    if(out.approximate)toast('I tempi sono approssimativi: puoi spostarli dal menu Altro.');
+    if(out.approximate)setSyncKey('local:'+inputFile.name,'none');
     await translateMissing();
   }catch(e){status('Non sono riuscito a ricavare il testo: '+(e.message||e),true);}
   finally{isBusy=false;$('analyze').disabled=!inputFile;}
@@ -1481,6 +1549,7 @@ function cleanSegments(list){
   const clean=(a)=>a&&typeof a==='object'?{text:String(a.text||''),checked:!!a.checked,revealed:!!a.revealed,score:typeof a.score==='number'?Math.max(0,Math.min(100,Math.round(a.score))):null,level:['easy','medium','rock'].includes(a.level)?a.level:undefined,points:Math.max(0,Math.min(10,Math.round((Number(a.points)||0)*2)/2)),pick:Array.isArray(a.pick)?a.pick.filter(k=>Number.isInteger(k)&&k>=0&&k<500):[]}:null;
   return (Array.isArray(list)?list:[]).map(s=>{
     const o={start:Math.max(0,Number(s?.start)||0),end:Math.max(0,Number(s?.end)||0),en:String(s?.en||''),it:String(s?.it||''),by:s?.by==='me'?'me':(s?.it?'auto':''),study:{}};
+    if(Array.isArray(s?.wordTimes)&&s.wordTimes.every(w=>Number.isFinite(w.start)&&Number.isFinite(w.end)&&w.end>w.start))o.wordTimes=s.wordTimes.map(w=>({start:w.start,end:w.end}));
     for(const k of ['toIt','toOrig']){const c=clean(s?.study?.[k]);if(c)o.study[k]=c;}
     const g=s?.study?.gaps;
     if(g&&typeof g==='object'){o.study.gaps={got:{},revealed:!!g.revealed};for(const k of Object.keys(g.got||{}))if(/^\d+$/.test(k)&&g.got[k])o.study.gaps.got[k]=true;}
@@ -1600,7 +1669,6 @@ function init(){
   });
 
   $('noVideo').addEventListener('click',(e)=>{
-    const b=e.target.closest('[data-nudge]');if(b){seekSong(songTime()+Number(b.dataset.nudge));return;}
     const pop=e.target.closest('[data-pop]');
     if(pop){let w=null;try{w=window.open(pop.href,'pixvideo','width=640,height=420');}catch{}if(w)e.preventDefault();return;}
     const act=e.target.closest('[data-act]');if(!act)return;
@@ -1613,7 +1681,8 @@ function init(){
   $('forward').addEventListener('click',()=>seekSong(Math.min(songDuration()||999999,songTime()+10)));
   $('seek').addEventListener('input',(e)=>{const d=songDuration();if(d>0)seekSong(d*Number(e.target.value)/1000);});
   $('speed').addEventListener('change',(e)=>{const v=Number(e.target.value);if(source==='clock'){clockBase=clockTime();clockStart=performance.now();clockRate=v;}else if(source==='youtube'&&ytReady){try{ytPlayer.setPlaybackRate(v);}catch{}}else audio.playbackRate=v;});
-  audio.addEventListener('play',()=>setPlayIcon(true));audio.addEventListener('pause',()=>setPlayIcon(false));audio.addEventListener('ended',()=>setPlayIcon(false));
+  let localFrame=0;const localTick=()=>{localFrame=0;if(source!=='local'||audio.paused)return;updatePlayer();localFrame=requestAnimationFrame(localTick);};
+  audio.addEventListener('play',()=>{setPlayIcon(true);if(!localFrame)localFrame=requestAnimationFrame(localTick);});audio.addEventListener('pause',()=>setPlayIcon(false));audio.addEventListener('ended',()=>setPlayIcon(false));
   audio.addEventListener('loadedmetadata',()=>{audioDuration=audio.duration;updatePlayer();});
   audio.addEventListener('timeupdate',updatePlayer);audio.addEventListener('seeked',updatePlayer);
 
