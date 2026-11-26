@@ -105,9 +105,20 @@ option{background:var(--panel);color:var(--text)}
 .tabs button{border:0;background:none;padding:9px 20px;border-radius:999px;font-size:14.5px;font-weight:600;color:var(--mid);transition:background .15s,color .15s}
 .tabs button:hover{color:var(--text)}
 .tabs button[aria-selected=true]{background:var(--text);color:var(--inv)}
-#fix summary{list-style:none;cursor:pointer;padding:8px 14px;border-radius:999px;font-size:14px;font-weight:500;color:var(--mid)}
-#fix summary:hover,#fix[open] summary{background:var(--soft);color:var(--text)}
+#sync summary::-webkit-details-marker{display:none}
+.hacts{display:flex;align-items:center;gap:2px}
+#sync summary,#fix summary{list-style:none;cursor:pointer;padding:8px 14px;border-radius:999px;font-size:14px;font-weight:500;color:var(--mid)}
+#sync summary:hover,#sync[open] summary,#fix summary:hover,#fix[open] summary{background:var(--soft);color:var(--text)}
 .fixpanel{padding:16px}
+.nudge{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;margin:2px 0 16px}
+.nudge button,.ghostbtn{height:38px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:none;font-size:13.5px;font-weight:600;color:var(--text);white-space:nowrap}
+.nudge button:hover,.ghostbtn:hover{background:var(--soft)}
+.nudge b{text-align:center;font-size:13px;font-weight:600;line-height:1.3}
+.syncpanel .first{font-size:14px;font-weight:600;color:var(--text)}
+.syncpanel .first:empty{display:none}
+.two-btn{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fixpanel .two-btn .wide{margin-top:0;height:38px}
+#syncReset{display:block;margin:12px auto 0}
 .fixpanel p{margin:0 0 10px;font-size:13.5px;line-height:1.45;color:var(--mid)}
 .fixpanel label{display:block;margin-top:10px;font-size:12.5px;color:var(--mid)}
 .fixpanel .wide{width:100%;height:40px;margin-top:14px;border:0;border-radius:999px;background:var(--text);color:var(--inv);font-weight:700;font-size:14px}
@@ -241,6 +252,7 @@ dialog textarea{min-height:64px;resize:vertical}
   .answer{font-size:16px;padding:8px 11px;border-radius:12px}
   .col.r{padding-right:0}.pen{display:none}
   .menu,.fixpanel{width:min(330px,88vw)}
+  .fixpanel{right:auto;left:50%;transform:translateX(-50%)}
   body.playing .wrap::before{content:"";position:fixed;top:0;left:0;right:0;height:calc(env(safe-area-inset-top,0px) + 8px);z-index:7;background:rgba(var(--bgc),.6);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
   /* iPhone ingrandisce la pagina sui campi con testo sotto i 16px: tutti a 16px */
   input,select,textarea,.search input,.answer,.subrow input,.fixpanel input,.fixpanel select,.menu .field input,.pop input,dialog textarea,dialog input,dialog.dict .addword input,.dtools input,select.speed{font-size:16px!important}
@@ -495,6 +507,18 @@ dialog.dict.dict .wordlist .del{right:0}
             <button type="button" role="tab" data-view="read" aria-selected="true">Con la traduzione</button>
             <button type="button" role="tab" data-view="toIt" aria-selected="false">Traduco io</button>
           </div>
+          <div class="hacts">
+          <details id="sync">
+            <summary>Fuori tempo?</summary>
+            <div class="fixpanel syncpanel">
+              <p>Se il testo arriva prima o dopo la voce, sistemalo qui. Lo ricordo per questo video.</p>
+              <div class="nudge"><button type="button" data-shift="-0.5">Testo prima</button><b id="syncValue">a tempo</b><button type="button" data-shift="0.5">Testo dopo</button></div>
+              <p>Oppure in un tocco: premi «Riparti dall’inizio» e, quando senti cantare la prima riga, premi «Adesso».</p>
+              <p class="first" id="syncFirst"></p>
+              <div class="two-btn"><button type="button" class="ghostbtn" id="syncRestart">Riparti dall’inizio</button><button type="button" class="wide" id="syncNow">Adesso</button></div>
+              <button type="button" class="textbtn" id="syncReset">Azzera</button>
+            </div>
+          </details>
           <details id="fix">
             <summary>Testo sbagliato?</summary>
             <div class="fixpanel">
@@ -506,6 +530,7 @@ dialog.dict.dict .wordlist .del{right:0}
               <button type="button" class="wide" id="searchAgain">Cerca il testo</button>
             </div>
           </details>
+          </div>
         </div>
         <p class="hint" id="hint"></p>
         <div class="tools">
@@ -715,6 +740,23 @@ let studySkip=-1, studyPaused=-1, isBusy=false, translating=false, translateRun=
 let atHome=true;
 let timingQuality='none',karaokeOn=true;
 let timingRequest=0, timingVideoTitle='', timingVideoId='';
+/* Correzione dei tempi scelta dall'utente, ricordata per ogni video (secondi: positivo = testo più tardi). */
+let syncOffset=0;
+let syncMap=store.get('pix.sync',{});if(!syncMap||typeof syncMap!=='object'||Array.isArray(syncMap))syncMap={};
+const syncKey=()=>(source==='youtube'||source==='clock')&&ytId?ytId:'';
+const fmtSec=(v)=>String(Math.round(Math.abs(v)*10)/10).replace('.',',');
+function showSync(){
+  const v=syncOffset;
+  $('syncValue').textContent=!v?'a tempo':v>0?`più tardi di ${fmtSec(v)} s`:`più presto di ${fmtSec(v)} s`;
+  $('syncFirst').textContent=transcript[0]?`Prima riga: «${transcript[0].en}»`:'';
+}
+function loadSync(){const k=syncKey(), v=Number(syncMap[k]);syncOffset=k&&Number.isFinite(v)?v:0;showSync();}
+function setSync(v){
+  syncOffset=Math.round(Math.max(-60,Math.min(180,v))*10)/10;
+  const k=syncKey();
+  if(k){if(syncOffset)syncMap[k]=syncOffset;else delete syncMap[k];store.set('pix.sync',syncMap);}
+  showSync();lastCount=-1;updatePlayer();
+}
 // Video-specific anchors are optional, curated metadata, not downloaded YouTube audio.
 // Entries: {referenceId: LRCLIB id, anchors: [[referenceSeconds, videoSeconds], ...]}.
 const PIX_VIDEO_TIMINGS = {}; // Verified entries may be added here without changing the UI.
@@ -964,7 +1006,7 @@ function updatePlayer(){
   const t=songTime(), d=songDuration();
   if(source==='clock'&&clockOn&&d>0&&t>=d)pauseSong();
   $('nowTime').textContent=fmt(t);$('endTime').textContent=fmt(d);$('seek').value=d?Math.round(t/d*1000):0;$('seek').style.setProperty('--p',(d?Math.min(100,t/d*100):0)+'%');
-  const lyricTime=t;
+  const lyricTime=t-syncOffset;
   studyTick(lyricTime);highlight(lyricTime);updateKaraoke(lyricTime);
 }
 function setPlayIcon(playing){$('play').innerHTML=playing?'<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><rect x="5.5" y="4.5" width="4.6" height="15" rx="1.6"/><rect x="13.9" y="4.5" width="4.6" height="15" rx="1.6"/></svg>':'<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M8.2 4.6v14.8a1 1 0 0 0 1.53.85l11.6-7.4a1 1 0 0 0 0-1.7L9.73 3.75A1 1 0 0 0 8.2 4.6z"/></svg>';$('play').setAttribute('aria-label',playing?'Pausa':'Riproduci');}
@@ -1438,7 +1480,7 @@ async function useLyrics(index,knownProfile){
     rows=mapRows(rows,plan.map,d);quality=plan.kind;
   }
   audioDuration=Math.max(audioDuration,Number(item.duration)||0);
-  transcript=rows;
+  transcript=rows;loadSync();
   setSyncKey((ytVideoId($('youtubeURL').value)||fieldText())+':'+(item.id||index),quality);
 
   await translateMissing();
@@ -1447,7 +1489,7 @@ const fieldText=()=>$('searchTitle').value.trim()+'|'+$('searchArtist').value.tr
 function goHome(){
   openRun++;translateRun++;atHome=true;clearTimeout(nextTimer);
   detachYoutube();clearAudio();source='';openedId='';openedText='';
-  transcript=[];setSyncKey('','none');translating=false;lyricsMatches=[];$('choiceWrap').hidden=true;
+  transcript=[];setSyncKey('','none');syncOffset=0;showSync();translating=false;lyricsMatches=[];$('choiceWrap').hidden=true;
   $('youtubeURL').value='';$('searchTitle').value='';$('searchArtist').value='';$('trackTitle').textContent='Scegli una canzone';
   $('fix').open=false;$('more').open=false;setBackdrop('');status('');videoNote('');setPlayIcon(false);
   render();window.scrollTo({top:0});
@@ -1458,7 +1500,7 @@ async function openSong(){
   if(!id&&!$('searchTitle').value.trim()){if(!raw)toast('Incolla il link YouTube della canzone.');return;}
   const newVideo=!!id&&id!==openedId, typed=fieldText()!==openedText;
   const run=++openRun;atHome=false;
-  translateRun++;transcript=[];setSyncKey('','none');translating=false;lyricsMatches=[];$('choiceWrap').hidden=true;
+  translateRun++;transcript=[];setSyncKey('','none');syncOffset=0;showSync();translating=false;lyricsMatches=[];$('choiceWrap').hidden=true;
   try{localStorage.removeItem('dl.session');}catch{}
   render();
   if(newVideo){
@@ -1600,6 +1642,21 @@ function confirmEdit(){
 function init(){
   $('songForm').addEventListener('submit',(e)=>{e.preventDefault();openSong();});
   $('searchAgain').addEventListener('click',()=>{$('fix').open=false;openSong();});
+  $('sync').addEventListener('toggle',()=>{if($('sync').open){$('fix').open=false;showSync();}});
+  $('fix').addEventListener('toggle',()=>{if($('fix').open)$('sync').open=false;});
+  $('sync').addEventListener('click',(e)=>{
+    const b=e.target.closest('[data-shift]');
+    if(b){setSync(syncOffset+Number(b.dataset.shift));return;}
+    if(e.target.closest('#syncReset')){setSync(0);toast('Tempi del testo azzerati.');return;}
+    if(e.target.closest('#syncRestart')){if(!source){toast('Apri prima una canzone.');return;}seekSong(0,true);toast('Quando senti cantare la prima riga, premi «Adesso».');return;}
+    if(e.target.closest('#syncNow')){
+      if(!transcript.length){toast('Apri prima una canzone.');return;}
+      if(!isPlaying()){toast('Fai partire la canzone e premi «Adesso» quando senti la prima riga.');return;}
+      setSync(songTime()-transcript[0].start);
+      $('sync').open=false;
+      toast(syncOffset?'Fatto: testo a tempo. Lo ricordo per questo video.':'Il testo era già a tempo.');
+    }
+  });
   $('youtubeURL').addEventListener('paste',()=>setTimeout(()=>{if(ytVideoId($('youtubeURL').value))openSong();},0));
   for(const id of ['searchTitle','searchArtist'])$(id).addEventListener('keydown',(e)=>{if(e.key==='Enter'){e.preventDefault();$('fix').open=false;openSong();}});
   for(const id of ['searchTitle','searchArtist'])$(id).addEventListener('input',updateSearchLink);
@@ -1611,7 +1668,7 @@ function init(){
   lines.addEventListener('click',(e)=>{
     const row=e.target.closest('.row');if(!row)return;
     const i=Number(row.dataset.i), s=transcript[i], t=e.target;
-    if(t.closest('.time')){studySkip=-1;seekSong(s.start,true);return;}
+    if(t.closest('.time')){studySkip=-1;seekSong(s.start+syncOffset,true);return;}
     if(t.closest('.pen')){openEdit(i);return;}
     if(t.closest('.check')){checkRow(i);return;}
     if(t.closest('.reveal')){checkRow(i,true);return;}
@@ -1662,9 +1719,9 @@ function init(){
   });
   pop.addEventListener('click',(e)=>{e.stopPropagation();if(e.target.id==='popKeep')toggleKeep();else if(e.target.id==='popClose')closePop();});
   pop.addEventListener('keydown',(e)=>{if(e.key==='Enter'&&e.target.id==='popMeaning'){e.preventDefault();toggleKeep();}});
-  document.addEventListener('click',(e)=>{if(!pop.hidden&&!pop.contains(e.target))closePop();if($('more').open&&!$('more').contains(e.target))$('more').open=false;if($('fix').open&&!$('fix').contains(e.target))$('fix').open=false;});
+  document.addEventListener('click',(e)=>{if(!pop.hidden&&!pop.contains(e.target))closePop();if($('more').open&&!$('more').contains(e.target))$('more').open=false;if($('fix').open&&!$('fix').contains(e.target))$('fix').open=false;if($('sync').open&&!$('sync').contains(e.target))$('sync').open=false;});
   document.addEventListener('keydown',(e)=>{
-    if(e.key==='Escape'){closePop();$('more').open=false;$('fix').open=false;return;}
+    if(e.key==='Escape'){closePop();$('more').open=false;$('fix').open=false;$('sync').open=false;return;}
     if(e.code==='Space'&&!e.target.closest('input,textarea,select,button,summary,dialog,a')){e.preventDefault();$('play').click();}
   });
 
